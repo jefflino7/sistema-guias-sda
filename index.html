@@ -395,12 +395,12 @@ async function linkNewFile(){
 async function linkExistingFile(){
   if(state.user && !guard('arquivo')) return;
   if(!window.showOpenFilePicker){ alert('Use Google Chrome ou Microsoft Edge para vincular o arquivo de dados.'); return; }
-  let h; try{ [h] = await showOpenFilePicker({types:[{description:'Banco de dados SDA',accept:{'application/json':['.json']}}]}); }catch(e){ return; }
+  let h; try{ [h] = await showOpenFilePicker({types:[{description:'Banco de dados SDA',accept:{'application/json':['.json']}}]}); }catch(e){ erroPicker(e,'o arquivo do banco'); return; }
   await usarArquivoBanco(h);
 }
 async function usarArquivoBanco(h){
   try{
-    if (await h.requestPermission({mode:'readwrite'}) !== 'granted') return false;
+    if (await h.requestPermission({mode:'readwrite'}) !== 'granted'){ erroPicker({name:'NotAllowedError',message:'Permissão de edição negada'},'o banco de dados para gravação'); return false; }
     const fl = await h.getFile(); const txt = await fl.text();
     if(txt.trim()){ const rem=JSON.parse(txt);
       if(rem.desativado){ alert('Este arquivo de banco de dados foi DESATIVADO.\n\n'+(rem.motivo||'')+'\n\nUse "Conectar à pasta do sistema" e escolha a pasta "SDA - Sistema Emissão de Guia".'); return false; }
@@ -435,10 +435,29 @@ async function aplicarPastaSistema(raiz, silencioso){
   if(rel){ state.pasta=rel; state.pastaPend=null; try{ await idbSet('h','pasta',rel); }catch(e){} }
   state.extras=extras; return true;
 }
+/* ---- quando o navegador bloqueia a escolha de pasta/arquivo ---- */
+function erroPicker(e, oque){
+  if(e && e.name==='AbortError' && !/blocked|bloque|policy|permission|not allowed/i.test(e.message||'')) return; // usuário cancelou
+  const nav = /Edg\//.test(navigator.userAgent)?'Edge':'Chrome', url = nav==='Edge'?'edge://settings/content/fileEditing':'chrome://settings/content/fileSystemWrite';
+  const ver=(navigator.userAgent.match(/(?:Chrome|Edg)\/(\d+)/)||[])[1]||'?';
+  const dl=$('#dlg'); dl.className='painel'; dl.style.maxWidth='640px';
+  dl.innerHTML=`<div class="hd">⚠ O navegador não deixou abrir ${oque}</div><div style="padding:14px 18px;font-size:14px;line-height:1.55">
+    <p style="margin-top:0">O ${nav} bloqueou o acesso a pastas e arquivos deste computador, por isso nada acontece ao clicar. Para liberar:</p>
+    <ol style="padding-left:20px">
+      <li>Copie o endereço abaixo, cole na barra de endereços do ${nav} e tecle Enter:<br><input readonly value="${url}" onclick="this.select()" style="width:100%;margin:6px 0;font-family:monospace"></li>
+      <li>Em <b>Comportamento padrão</b>, marque <b>"Os sites podem pedir para editar arquivos e pastas"</b>. Se em <b>"Não permitido"</b> houver algum endereço começando com <b>file:///</b>, remova.</li>
+      <li>Volte ao sistema, tecle <b>F5</b> e clique de novo em <b>Conectar à pasta do sistema</b>.</li>
+    </ol>
+    <p class="small muted">Se a opção estiver travada com o ícone de prédio (🏢 "gerenciada pela organização"), quem libera é a TI da empresa. Outra saída é abrir o sistema no ${nav==='Edge'?'Google Chrome':'Microsoft Edge'}.</p>
+    <details class="small muted"><summary>Detalhe técnico</summary>${esc(nav)} versão ${ver} – ${esc((e&&e.name)||'')}: ${esc((e&&e.message)||'')}</details>
+  </div><div class="ft"><button class="b p" onclick="$('#dlg').close()">Entendi</button></div>`;
+  dl.onclose=()=>{ dl.className=''; dl.style.maxWidth=''; };
+  if(!dl.open) dl.showModal();
+}
 async function conectarPasta(){
   if(!window.showDirectoryPicker){ alert('Use Google Chrome ou Microsoft Edge.'); return; }
   if(state.user && !guard('arquivo')) return;
-  let raiz; try{ raiz=await showDirectoryPicker({id:'sdaSistema', mode:'readwrite'}); }catch(e){ return; }
+  let raiz; try{ raiz=await showDirectoryPicker({id:'sdaSistema', mode:'readwrite'}); }catch(e){ erroPicker(e,'a pasta do sistema'); return; }
   if(await aplicarPastaSistema(raiz)){
     toast(`✅ Conectado à pasta <b>${esc(raiz.name)}</b>.<br>Banco de dados da equipe${state.pasta?' e leitura automática da pasta Relatorios':''} ligados.`+(state.extras&&state.extras.length?`<br>⚠ Há arquivo(s) de banco solto(s) na pasta principal: ${state.extras.map(esc).join(', ')} – podem ser apagados.`:''), 8000);
     render(); if(state.user && state.pasta) setTimeout(()=>scanPasta(false),600);
@@ -1830,16 +1849,35 @@ window.addEventListener('resize', ()=>{ clearTimeout(window._rz); window._rz=set
 window.addEventListener('beforeunload', ()=>{ try{ localStorage.setItem('sda_sistema_v1', JSON.stringify(DB)); }catch(e){} });
 
 document.documentElement.style.setProperty('--wm', `url("${LOGO_WM}")`);
+/* ---- abertura blindada: a tela de login aparece sempre, mesmo se o Dropbox/pasta travar ---- */
+const comPrazo=(p,ms)=>Promise.race([p, new Promise((_,rej)=>setTimeout(()=>rej(new Error('tempo esgotado')),ms))]);
+window.addEventListener('error', e=>telaErroAbertura(e.error||e.message));
+window.addEventListener('unhandledrejection', e=>{ if(!state.iniciado) telaErroAbertura(e.reason); });
+function telaErroAbertura(err){
+  if(state.iniciado && $('#main').innerHTML.trim()) return;
+  try{ console.error(err); }catch(e){}
+  $('#main').innerHTML=`<div class="card" style="max-width:640px;margin:60px auto"><h2 style="margin-top:0">⚠ O sistema não conseguiu abrir</h2>
+    <p>Algo travou na abertura. Tente nesta ordem:</p><ol><li>Tecle <b>Ctrl + F5</b>.</li><li>Confira se o <b>Dropbox</b> está sincronizado (ícone perto do relógio sem ❌).</li><li>Clique em <b>Abrir sem reconectar</b> e depois em "Conectar à pasta do sistema".</li></ol>
+    <button class="b p" onclick="abrirSemReconectar()">Abrir sem reconectar</button>
+    <details class="small muted" style="margin-top:12px"><summary>Detalhe técnico</summary>${esc(String((err&&err.message)||err))}</details></div>`;
+}
+async function abrirSemReconectar(){ try{ await idbDel('h','dados'); await idbDel('h','raiz'); await idbDel('h','pasta'); }catch(e){} location.reload(); }
 (async function init(){
-  await loadDB();
-  const h = await idbGet('h','dados');
-  if (h){ try{ if (await h.queryPermission({mode:'readwrite'})==='granted'){ const fl=await h.getFile(); const t=await fl.text(); const o=t.trim()?JSON.parse(t):null; if(o && o.desativado){ bancoDesativado(o); } else { if(o){ DB=mergeDB(DB, o); takeSnapshot(); } state.fileHandle=h; state.fileMtime=fl.lastModified; state.fileStatus='conectado'; } } else state.pendingHandle=h; }catch(e){ state.pendingHandle=h; } }
+  try{ await comPrazo(loadDB(), 8000); }catch(e){ console.warn('loadDB', e); if(!DB || !DB.config) DB=fixDB(null); }
   const sid=sessionStorage.getItem('sda_uid'); if(sid){ const u=DB.usuarios.find(x=>x.id===sid && x.ativo); if(u) state.user=u; }
-  const hr = await idbGet('h','raiz');
-  if (hr){ try{ if(await hr.queryPermission({mode:'readwrite'})==='granted'){ state.raiz=hr; const {rel, extras}=await lerPastaSistema(hr); if(rel){ state.pasta=rel; } state.extras=extras; } else state.raizPend=hr; }catch(e){ state.raizPend=hr; } }
-  const hp = state.pasta ? null : await idbGet('h','pasta');
-  if (hp && !state.raizPend){ try{ if(await hp.queryPermission({mode:'read'})==='granted'){ state.pasta=hp; } else state.pastaPend=hp; }catch(e){ state.pastaPend=hp; } }
-  render();
+  state.iniciado=true; state.fileStatus=state.fileStatus||'abrindo';
+  try{ render(); }catch(e){ telaErroAbertura(e); return; }   // 1º: mostra a tela já (login), sem esperar a pasta
+  try{
+    const h = await comPrazo(idbGet('h','dados'), 4000).catch(()=>null);
+    if (h){ try{ if (await comPrazo(h.queryPermission({mode:'readwrite'}),4000)==='granted'){ const fl=await comPrazo(h.getFile(),10000); const t=await comPrazo(fl.text(),10000); const o=t.trim()?JSON.parse(t):null; if(o && o.desativado){ bancoDesativado(o); } else { if(o){ DB=mergeDB(DB, o); takeSnapshot(); } state.fileHandle=h; state.fileMtime=fl.lastModified; state.fileStatus='conectado'; } } else state.pendingHandle=h; }catch(e){ console.warn('banco', e); state.pendingHandle=h; } }
+    if(sid && !state.user){ const u=DB.usuarios.find(x=>x.id===sid && x.ativo); if(u) state.user=u; }
+    const hr = await comPrazo(idbGet('h','raiz'), 4000).catch(()=>null);
+    if (hr){ try{ if(await comPrazo(hr.queryPermission({mode:'readwrite'}),4000)==='granted'){ state.raiz=hr; const {rel, extras}=await comPrazo(lerPastaSistema(hr),10000); if(rel){ state.pasta=rel; } state.extras=extras; } else state.raizPend=hr; }catch(e){ console.warn('pasta', e); state.raizPend=hr; } }
+    const hp = state.pasta ? null : await comPrazo(idbGet('h','pasta'),4000).catch(()=>null);
+    if (hp && !state.raizPend){ try{ if(await comPrazo(hp.queryPermission({mode:'read'}),4000)==='granted'){ state.pasta=hp; } else state.pastaPend=hp; }catch(e){ state.pastaPend=hp; } }
+  }catch(e){ console.warn('abertura', e); }
+  if(state.fileStatus==='abrindo') state.fileStatus='';
+  try{ render(); }catch(e){ telaErroAbertura(e); return; }
   if (state.pasta && state.user) setTimeout(()=>scanPasta(false), 1200);
 })();
 </script>
