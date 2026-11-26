@@ -191,7 +191,7 @@ input:disabled,select:disabled,textarea:disabled{background:#f1f4f7;color:#7b879
    vinculado na pasta do Dropbox, salvo automaticamente a cada alteração.
    ===================================================================== */
 const DEFAULT_CONFIG = {
-  impPerc: 2, impMin: 723, impMax: 912,
+  impPerc: 2, impMin: 723, impMax: 912, arredSDA: 'baixo',
   expModo: 'fixo', expFixo: 615, expPerc: 2, expMin: 0, expMax: 0,
   banco: '422', diasVenc: 0, regrasSDA: [
     {id:'r1', padrao:'ALFA', tipo:'fixo', valor:1500, desp:'', obs:'Exemplo: contrato com valor fixo'},
@@ -496,14 +496,17 @@ function regraCliente(nomeRel, despId){ const t=textoCliente(nomeRel);
 const regraDe = p => regraCliente(p.importador, p.despId);
 function regrasDoCliente(nomeRel){ const t=textoCliente(nomeRel); return (DB.config.regrasSDA||[]).filter(r=>r.padrao && t.includes(norm(r.padrao))); }
 function regraTxt(r){ if(!r) return ''; const cond=r.desp?` (despachante ${despById(r.desp)?.nome||'?'})`:''; return r.tipo==='fixo' ? `Fixo R$ ${brl(r.valor)}${cond}` : `Não recolher${cond}`; }
-function calcSDA(p){
+/* arredondamento do SDA: 'inteiro' (≥ 0,50 sobe), 'baixo' (sempre para baixo) ou 'nao' (mantém centavos) */
+function arredSDA(v){ const m=(DB.config&&DB.config.arredSDA)||'baixo'; v=round2(v); if(m==='nao') return v; return m==='baixo' ? Math.floor(v+1e-9) : Math.round(v); }
+function calcSDA(p){ return arredSDA(calcSDABruto(p)); }
+function calcSDABruto(p){
   const rg=regraDe(p); if(rg && rg.tipo==='fixo') return round2(rg.valor);
   const c=DB.config;
   if (p.tipo==='E'){ if (c.expModo==='fixo') return round2(c.expFixo);
     let v=round2((Number(p.fob)||0)*Number(c.expPerc)/100); if(Number(c.expMin)>0) v=Math.max(v,Number(c.expMin)); if(Number(c.expMax)>0) v=Math.min(v,Number(c.expMax)); return round2(v); }
   let v=round2((Number(p.cif)||0)*Number(c.impPerc)/100); if(Number(c.impMin)>0) v=Math.max(v,Number(c.impMin)); if(Number(c.impMax)>0) v=Math.min(v,Number(c.impMax)); return round2(v);
 }
-const valorSDA = p => (p.valorFinal!=null && (p.status==='gerado')) ? round2(p.valorFinal) : (p.valorManual!=null && p.valorManual!=='') ? round2(p.valorManual) : calcSDA(p);
+const valorSDA = p => (p.valorFinal!=null && (p.status==='gerado')) ? round2(p.valorFinal) : (p.valorManual!=null && p.valorManual!=='') ? arredSDA(p.valorManual) : calcSDA(p);
 const despById = id => DB.despachantes.find(d=>d.id===id);
 const despNome = id => { const d=despById(id); return d ? `${d.codSDA} – ${d.nome}` : ''; };
 const despOrdem = () => DB.despachantes.slice().sort((a,b)=>a.codSDA-b.codSDA);
@@ -581,7 +584,7 @@ async function doLogin(){
   if(u.pin===await hashPin(pin,u.salt)){
     state.user=u; state.tries=0; state.lastAct=Date.now(); sessionStorage.setItem('sda_uid',u.id); localStorage.setItem('sda_ultimo_usuario',u.id);
     u.ultimoAcesso=new Date().toISOString(); log('Login',''); save(); if(!canTab(state.tab)) state.tab='dashboard'; render();
-    setTimeout(()=>{ if(precisaPerguntarSindicato()) abrirSindicato(true); else abrirPainel(true); }, 400);
+    setTimeout(()=>abrirPainel(true), 400);
     if(state.pasta && can('importar')) setTimeout(()=>scanPasta(false),800);
   } else { state.tries++; $('#lgPin').value=''; if(state.tries>=5){ state.lockUntil=Date.now()+30000; state.tries=0; err.textContent='PIN incorreto 5 vezes. Aguarde 30 segundos.'; } else err.textContent=`PIN incorreto (${state.tries}/5).`; $('#lgPin').focus(); }
 }
@@ -1502,7 +1505,7 @@ distribuicao(){
     <td><select class="sm" onchange="setP('${p.id}','despId',this.value)" style="border-left:4px solid ${p.despId?despCor(p.despId):'#c8d0da'}">${despOptions(p.despId,'—')}</select></td>
     <td><span class="badge s-${s}">${STATUS_TXT[s]}</span></td></tr>`; }).join('') || tabelaVazia(12,'Nenhum processo em aberto. Importe o relatório do dia.')}
   </tbody></table></div>
-  <p class="muted small">Valor em laranja = ajustado manualmente. Regra: Imp. ${DB.config.impPerc}% do CIF (mín. ${brl(DB.config.impMin)}, máx. ${brl(DB.config.impMax)}) • Exp. ${DB.config.expModo==='fixo'?'fixo R$ '+brl(DB.config.expFixo):DB.config.expPerc+'% do FOB'}. Processos com guia gerada ficam no <button class="link" onclick="go('banco')">Banco de dados</button>.</p>`;
+  <p class="muted small">Valor em laranja = ajustado manualmente. ${(DB.config.arredSDA||'baixo')!=='nao'?'Centavos do SDA zerados (,00). ':''}Regra: Imp. ${DB.config.impPerc}% do CIF (mín. ${brl(DB.config.impMin)}, máx. ${brl(DB.config.impMax)}) • Exp. ${DB.config.expModo==='fixo'?'fixo R$ '+brl(DB.config.expFixo):DB.config.expPerc+'% do FOB'}. Processos com guia gerada ficam no <button class="link" onclick="go('banco')">Banco de dados</button>.</p>`;
 },
 /* ===== GERAR ===== */
 gerar(){
@@ -1740,6 +1743,8 @@ config(){
   </div><div class="row" style="margin-top:10px">
     <b style="width:110px">Exportação</b><label class="f">Modo<select onchange="setCfg('expModo',this.value)"><option value="fixo" ${c.expModo==='fixo'?'selected':''}>Valor fixo</option><option value="perc" ${c.expModo==='perc'?'selected':''}>% sobre FOB</option></select></label>
     ${c.expModo==='fixo'?`<label class="f">Valor fixo R$<input class="num" value="${brl(c.expFixo)}" onchange="setCfg('expFixo',this.value)"></label>`:`<label class="f">% sobre FOB<input class="num" value="${c.expPerc}" onchange="setCfg('expPerc',this.value)"></label><label class="f">Mínimo R$ (0 = sem)<input class="num" value="${brl(c.expMin)}" onchange="setCfg('expMin',this.value)"></label><label class="f">Máximo R$ (0 = sem)<input class="num" value="${brl(c.expMax)}" onchange="setCfg('expMax',this.value)"></label>`}
+  </div><div class="row" style="margin-top:10px">
+    <b style="width:110px">Centavos</b><label class="f">Arredondar o valor do SDA<select onchange="setCfg('arredSDA',this.value)"><option value="baixo" ${(c.arredSDA||'baixo')==='baixo'?'selected':''}>Zerar os centavos – ex.: 812,96 → 812,00</option><option value="inteiro" ${c.arredSDA==='inteiro'?'selected':''}>Arredondar (,50 ou mais sobe) – ex.: 812,50 → 813,00</option><option value="nao" ${c.arredSDA==='nao'?'selected':''}>Não arredondar (manter centavos)</option></select></label>
   </div><p class="muted small">Mudanças valem para processos ainda sem guia. Guias já geradas guardam o valor da época.</p></div>
   <div class="card" data-perm="*" data-lockmsg="🔒 Somente administrador"><h2>⭐ Regras especiais de SDA por cliente</h2>
    <p class="muted small" style="margin-top:-4px">Valem antes da regra geral. O sistema procura o texto no nome do cliente (como vem no relatório) e na razão social – ex.: "ALFA" vale para ALFA IMPORTADORA, ALFA COMÉRCIO etc. "Não recolher" deixa o processo como <b>Não gera SDA</b> automaticamente.</p>
